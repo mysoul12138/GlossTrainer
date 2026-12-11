@@ -1,3 +1,4 @@
+#include "../seh_compat.hpp"
 #include "transformation_native.hpp"
 #include "aot.hpp"
 #include "midhook.hpp"
@@ -141,13 +142,13 @@ namespace gloss::gameplay::transformation::native
         }
         template <class F, class R, class... A> bool Safe(F fn, R &result, A... args) noexcept
         {
-            __try { result = fn(args...); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+            GLOSS_TRY { result = fn(args...); return true; }
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
         template <class F, class... A> bool SafeVoid(F fn, A... args) noexcept
         {
-            __try { fn(args...); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+            GLOSS_TRY { fn(args...); return true; }
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
         bool Pointer(std::uintptr_t value) { return value >= 0x10000 && value <= 0x00007fffffffffff && !(value & 7); }
         bool EnterManagedRegion(MonoStackData &stack, std::uintptr_t &cookie) noexcept

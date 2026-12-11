@@ -1,3 +1,4 @@
+#include "../seh_compat.hpp"
 #include "transformation_special.hpp"
 #include "aot.hpp"
 #include "midhook.hpp"
@@ -45,13 +46,13 @@ namespace gloss::gameplay::transformation::special
         }
         template <class F, class R, class... A> bool Safe(F fn, R &result, A... args)
         {
-            __try { result = fn(args...); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+            GLOSS_TRY { result = fn(args...); return true; }
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
         template <class F, class... A> bool SafeVoid(F fn, A... args)
         {
-            __try { fn(args...); return true; }
-            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+            GLOSS_TRY { fn(args...); return true; }
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
         bool Pointer(std::uintptr_t value)
         {

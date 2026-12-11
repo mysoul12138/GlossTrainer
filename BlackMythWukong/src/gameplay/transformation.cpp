@@ -350,7 +350,7 @@ namespace gloss::gameplay::transformation
             {
                 const auto file = DataDirectory() / L"transformation-slots.cfg";
                 std::filesystem::create_directories(file.parent_path());
-                const auto temporary = file.wstring() + L".tmp";
+                const std::filesystem::path temporary = file.wstring() + L".tmp";
                 std::ofstream out(temporary, std::ios::trunc);
                 if (!out) return false;
                 out << "GLOSS_TRANSFORMATION_SLOTS_1\n";

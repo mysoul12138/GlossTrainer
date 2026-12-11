@@ -1,3 +1,4 @@
+#include "../seh_compat.hpp"
 #include "engine_bridge.hpp"
 #include "midhook.hpp"
 #include "../runtime.hpp"
@@ -16,12 +17,12 @@ namespace gloss::gameplay::engine
         template <class F, class R, class... A>
         bool Safe(F f, R &result, A... args) noexcept
         {
-            __try
+            GLOSS_TRY
             {
                 result = f(args...);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER)
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
             {
                 return false;
             }
@@ -29,12 +30,12 @@ namespace gloss::gameplay::engine
         template <class F, class... A>
         bool SafeVoid(F f, A... args) noexcept
         {
-            __try
+            GLOSS_TRY
             {
                 f(args...);
                 return true;
             }
-            __except (EXCEPTION_EXECUTE_HANDLER)
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
             {
                 return false;
             }

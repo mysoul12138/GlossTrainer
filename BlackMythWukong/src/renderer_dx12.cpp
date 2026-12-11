@@ -4,6 +4,7 @@
 #include <imgui.h>
 #include <backends/imgui_impl_dx12.h>
 #include <array>
+#include <string>
 #include <vector>
 
 namespace gloss::graphics
@@ -25,53 +26,101 @@ namespace gloss::graphics
         public:
             bool Initialize(IDXGISwapChain *swapChain, ID3D12CommandQueue *queue)
             {
-                if (!queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
-                    FAILED(swapChain->QueryInterface(IID_PPV_ARGS(&swapChain_))) ||
-                    FAILED(swapChain->GetDevice(IID_PPV_ARGS(&device_))))
+                // [gloss-d3dm] every failure path now logs its reason, so a silent
+                // init failure can be diagnosed from trainer.log.
+                auto Fail = [](const char *why) -> bool
+                {
+                    Log(std::string("DX12 renderer init failed at: ") + why);
                     return false;
+                };
+
+                if (!queue)
+                    return Fail("null command queue");
+                const D3D12_COMMAND_LIST_TYPE queueType = queue->GetDesc().Type;
+                if (queueType != D3D12_COMMAND_LIST_TYPE_DIRECT)
+                {
+                    Log(std::string("DX12 queue type is ") + std::to_string(static_cast<int>(queueType)) +
+                        ", expected DIRECT");
+                    return Fail("queue type not DIRECT");
+                }
+                if (FAILED(swapChain->QueryInterface(IID_PPV_ARGS(&swapChain_))))
+                    return Fail("swap chain QueryInterface");
+                if (FAILED(swapChain->GetDevice(IID_PPV_ARGS(&device_))))
+                    return Fail("swap chain GetDevice");
+
                 ComPtr<ID3D12Device> queueDevice;
+                if (FAILED(queue->GetDevice(IID_PPV_ARGS(&queueDevice))))
+                    return Fail("queue GetDevice");
+                // [gloss-d3dm] D3DMetal's ID3D12Device can fail QueryInterface(IUnknown),
+                // which is legal for any real COM object, so the probe is unreliable here.
+                // graphics.cpp already verified queue/swap-chain device identity before
+                // storing this queue, so a probe failure is non-fatal; only a LUID
+                // mismatch (when the probe does work) is treated as fatal.
                 ComPtr<IUnknown> deviceIdentity, queueIdentity;
-                if (FAILED(queue->GetDevice(IID_PPV_ARGS(&queueDevice))) ||
-                    FAILED(device_.As(&deviceIdentity)) || FAILED(queueDevice.As(&queueIdentity)) ||
-                    deviceIdentity.Get() != queueIdentity.Get())
-                    return false;
+                if (SUCCEEDED(device_.As(&deviceIdentity)) && SUCCEEDED(queueDevice.As(&queueIdentity)))
+                {
+                    if (deviceIdentity.Get() != queueIdentity.Get())
+                    {
+                        const LUID a = device_->GetAdapterLuid();
+                        const LUID b = queueDevice->GetAdapterLuid();
+                        if (a.LowPart != b.LowPart || a.HighPart != b.HighPart)
+                            return Fail("device LUID mismatch");
+                        Log("DX12 device identity differs by pointer but LUID matches; continuing");
+                    }
+                }
+                else
+                {
+                    Log("DX12 device identity probe unavailable; relying on the queue verified at swap-chain creation");
+                }
                 queue_ = queue;
                 DXGI_SWAP_CHAIN_DESC desc{};
-                if (FAILED(swapChain->GetDesc(&desc)) || desc.BufferCount == 0 || desc.BufferCount > 16)
-                    return false;
+                if (FAILED(swapChain->GetDesc(&desc)))
+                    return Fail("swap chain GetDesc");
+                if (desc.BufferCount == 0 || desc.BufferCount > 16)
+                {
+                    Log(std::string("DX12 swap chain BufferCount=") + std::to_string(desc.BufferCount) +
+                        " is out of range");
+                    return Fail("BufferCount out of range");
+                }
                 frames_.resize(desc.BufferCount);
                 D3D12_DESCRIPTOR_HEAP_DESC heap{};
                 heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
                 heap.NumDescriptors = desc.BufferCount;
                 if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&rtvHeap_))))
-                    return false;
+                    return Fail("CreateDescriptorHeap(RTV)");
                 heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
                 heap.NumDescriptors = SrvCount;
                 heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
                 if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&srvHeap_))))
-                    return false;
+                    return Fail("CreateDescriptorHeap(CBV_SRV_UAV)");
                 auto rtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
                 const UINT rtvStride = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
                 srvStride_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
                 for (UINT i = 0; i < desc.BufferCount; ++i)
                 {
                     auto &frame = frames_[i];
-                    if (FAILED(swapChain->GetBuffer(i, IID_PPV_ARGS(&frame.buffer))) ||
-                        FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    if (FAILED(swapChain->GetBuffer(i, IID_PPV_ARGS(&frame.buffer))))
+                    {
+                        Log(std::string("DX12 GetBuffer failed at index ") + std::to_string(i));
+                        return Fail("swap chain GetBuffer");
+                    }
+                    if (FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
                                                                IID_PPV_ARGS(&frame.allocator))))
-                        return false;
+                        return Fail("CreateCommandAllocator");
                     frame.rtv = rtv;
                     device_->CreateRenderTargetView(frame.buffer.Get(), nullptr, rtv);
                     rtv.ptr += rtvStride;
                 }
                 if (FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                      frames_[0].allocator.Get(), nullptr, IID_PPV_ARGS(&commands_))) ||
-                    FAILED(commands_->Close()) ||
-                    FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))))
-                    return false;
+                                                      frames_[0].allocator.Get(), nullptr, IID_PPV_ARGS(&commands_))))
+                    return Fail("CreateCommandList");
+                if (FAILED(commands_->Close()))
+                    return Fail("command list Close");
+                if (FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))))
+                    return Fail("CreateFence");
                 event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
                 if (!event_)
-                    return false;
+                    return Fail("CreateEventW");
                 ImGui_ImplDX12_InitInfo info;
                 info.Device = device_.Get();
                 info.CommandQueue = queue_.Get();

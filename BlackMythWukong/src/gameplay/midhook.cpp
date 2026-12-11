@@ -1,3 +1,4 @@
+#include "../seh_compat.hpp"
 #include "midhook.hpp"
 #include <MinHook.h>
 #include <algorithm>
@@ -10,15 +11,31 @@ namespace gloss::gameplay
 {
     namespace
     {
+#if defined(__MINGW32__) || defined(__GNUC__)
+        // xgetbv is an always_inline intrinsic under GCC that requires -mxsave.
+        // Issue the instruction directly (0F 01 D0) so the build needs no extra flag.
+        inline unsigned long long ReadXcr0(unsigned int index)
+        {
+            unsigned int lo = 0, hi = 0;
+            __asm__ __volatile__(".byte 0x0f, 0x01, 0xd0"
+                                 : "=a"(lo), "=d"(hi)
+                                 : "c"(index));
+            return (static_cast<unsigned long long>(hi) << 32) | lo;
+        }
+#define GLOSS_XGETBV(index) ReadXcr0(index)
+#else
+#define GLOSS_XGETBV(index) _xgetbv(index)
+#endif
+
         // Never unwind an exception across generated code (which has no unwind table).
         void Dispatch(Context *context, MidHook *hook) noexcept
         {
             const auto original = *context;
-            __try
+            GLOSS_TRY
             {
                 hook->callback(*context, hook->user);
             }
-            __except (EXCEPTION_EXECUTE_HANDLER)
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
             {
                 *context = original;
             }
@@ -49,7 +66,7 @@ namespace gloss::gameplay
         };
         std::uintptr_t ScanRegion(const int *pattern, std::size_t length, std::uintptr_t begin, std::uintptr_t end) noexcept
         {
-            __try
+            GLOSS_TRY
             {
                 for (auto address = begin; address + length <= end; ++address)
                 {
@@ -69,7 +86,7 @@ namespace gloss::gameplay
                         return address;
                 }
             }
-            __except (EXCEPTION_EXECUTE_HANDLER)
+            GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
             {
             }
             return 0;
@@ -79,12 +96,12 @@ namespace gloss::gameplay
     {
         if (address < 0x10000 || size > 0x100000)
             return false;
-        __try
+        GLOSS_TRY
         {
             std::memcpy(data, reinterpret_cast<const void *>(address), size);
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
         {
             return false;
         }
@@ -93,12 +110,12 @@ namespace gloss::gameplay
     {
         if (address < 0x10000 || size > 0x100000)
             return false;
-        __try
+        GLOSS_TRY
         {
             std::memcpy(reinterpret_cast<void *>(address), data, size);
             return true;
         }
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        GLOSS_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
         {
             return false;
         }
@@ -145,7 +162,7 @@ namespace gloss::gameplay
         int cpu[4]{};
         __cpuid(cpu, 1);
         const bool xsave = (cpu[2] & (1 << 26)) && (cpu[2] & (1 << 27));
-        const auto mask = xsave ? _xgetbv(0) : 0ull;
+        const auto mask = xsave ? GLOSS_XGETBV(0) : 0ull;
         unsigned stateSize = 512;
         if (xsave)
         {
